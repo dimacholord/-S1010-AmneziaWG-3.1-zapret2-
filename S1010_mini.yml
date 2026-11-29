@@ -1,0 +1,109 @@
+name: Build OpenWrt 25.12 Rostelecom S1010 (Dual-Band + AWG 3.1 + Zapret2)
+
+on:
+  workflow_dispatch:
+
+env:
+  GIT_HOST: https://github.com
+  OPENWRT_PATH: openwrt/openwrt.git
+  AWG_PATH: 2Grey/awg-openwrt.git
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free up disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android
+          sudo apt-get clean
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang flex bison g++ gawk \
+          gcc-multilib g++-multilib gettext git libncurses5-dev libssl-dev \
+          python3-distutils python3-setuptools rsync unzip zlib1g-dev file wget
+
+      - name: Clone official OpenWrt 25.12
+        run: |
+          git clone --depth 1 -b openwrt-25.12 --single-branch "${GIT_HOST}/${OPENWRT_PATH}" openwrt
+          cd openwrt
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Add AmneziaWG 3.1 packages
+        run: |
+          git clone --depth 1 "${GIT_HOST}/${AWG_PATH}" /tmp/awg
+          rm -rf openwrt/feeds/packages/net/amneziawg-tools
+          rm -rf openwrt/feeds/luci/protocols/luci-proto-amneziawg
+          rm -rf openwrt/package/kernel/amneziawg
+          cp -r /tmp/awg/kmod-amneziawg openwrt/package/kernel/amneziawg
+          cp -r /tmp/awg/amneziawg-tools openwrt/feeds/packages/net/amneziawg-tools
+          cp -r /tmp/awg/luci-proto-amneziawg openwrt/feeds/luci/protocols/luci-proto-amneziawg
+          cd openwrt
+          ./scripts/feeds update -i
+          ./scripts/feeds install -a
+
+      - name: Configure for Rostelecom S1010 (Dual-Band + AWG 3.1 + Zapret2 Base)
+        run: |
+          cd openwrt
+          cat << 'EOF' > .config
+          CONFIG_TARGET_ramips=y
+          CONFIG_TARGET_ramips_mt7620=y
+          CONFIG_TARGET_ramips_mt7620_DEVICE_rostelecom_s1010=y
+
+          # Wi-Fi 4 (2.4 ГГц) и Wi-Fi 5 (5 ГГц)
+          CONFIG_PACKAGE_kmod-rt2800-soc=y
+          CONFIG_PACKAGE_kmod-mt76x2e=y
+          CONFIG_PACKAGE_wpad-basic-mbedtls=y
+          CONFIG_PACKAGE_iwinfo=y
+
+          # Сжатие ОЗУ (обязательно для 64 МБ RAM)
+          CONFIG_PACKAGE_zram-swap=y
+
+          # Минимальный веб-интерфейс LuCI
+          CONFIG_PACKAGE_luci-light=y
+
+          # Модули ядра для zapret2 (NFQUEUE + базовый nftables)
+          CONFIG_PACKAGE_kmod-nft-queue=y
+
+          # AmneziaWG 3.1 в ядре + веб-интерфейс
+          CONFIG_PACKAGE_kmod-amneziawg=y
+          CONFIG_PACKAGE_amneziawg-tools=y
+          CONFIG_PACKAGE_luci-proto-amneziawg=y
+
+          # Вырезаем весь балласт, USB, IPv6, PPPoE и отладку ядра
+          # CONFIG_KERNEL_KALLSYMS is not set
+          # CONFIG_KERNEL_DEBUG_INFO is not set
+          # CONFIG_IPV6 is not set
+          # CONFIG_PACKAGE_odhcpd-ipv6only is not set
+          # CONFIG_PACKAGE_ppp is not set
+          # CONFIG_PACKAGE_ppp-mod-pppoe is not set
+          # CONFIG_PACKAGE_kmod-usb-core is not set
+          # CONFIG_PACKAGE_kmod-usb2 is not set
+          # CONFIG_PACKAGE_kmod-usb-ohci is not set
+          EOF
+          yes "" | make oldconfig
+
+      - name: Download packages
+        run: |
+          cd openwrt
+          make download -j$(nproc)
+          find dl -size -1024c -exec ls -l {} \; -exec rm -f {} \;
+
+      - name: Compile firmware
+        run: |
+          cd openwrt
+          yes "" | make -j$(nproc) || yes "" | make -j1 V=s
+
+      - name: Upload firmware artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Rostelecom-S1010-OpenWrt-25.12-DualBand-AWG3.1
+          path: |
+            openwrt/bin/targets/ramips/mt7620/*rostelecom_s1010*
+          retention-days: 14
